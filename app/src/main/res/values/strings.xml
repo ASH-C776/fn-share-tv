@@ -27,6 +27,7 @@
     <string name="wall_sign_out_title">要退出登录吗？</string>
     <string name="wall_sign_out_body">退出后会回到登录页，需要重新填 NAS 地址和账号。</string>
     <string name="wall_cancel">取消</string>
+    <string name="wall_exit_hint">再按一次返回键退出</string>
 
     <string name="settings_title">设置</string>
     <string name="settings_group_play">播放</string>

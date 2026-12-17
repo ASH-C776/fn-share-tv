@@ -310,8 +310,11 @@ private fun ConnectButton(
                 },
             )
             .border(
+                // 描边用 background（深色）而不是 onBackground：这颗按钮本来就是浅色底，
+                // 白底再加深色边才看得出来「焦点到我这儿了」。原来取的是 onBackground，
+                // 深色主题下它也是白色，白底描白边等于没描——电视上按到「连接」完全没反馈。
                 if (focused) 3.dp else 0.dp,
-                colors.onBackground,
+                colors.background,
                 RoundedCornerShape(12.dp),
             )
             // 上键回密码框：按钮下面是空的，默认导航会把焦点带走或干脆不动。

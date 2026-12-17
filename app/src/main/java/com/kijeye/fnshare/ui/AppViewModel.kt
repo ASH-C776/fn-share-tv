@@ -489,7 +489,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppEventSink {
             it.copy(
                 albumsLoading = true,
                 error = null,
-                starting = false,
                 refreshPhase = if (manual) RefreshPhase.CONNECTING else it.refreshPhase,
             )
         }
@@ -506,6 +505,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppEventSink {
                 _state.update {
                     it.copy(
                         albumsLoading = false,
+                        starting = false,
                         owners = groupsOf(albums),
                         screen = if (goToWall) Screen.Wall else it.screen,
                         account = "${settings.userName} · ${settings.host}",
@@ -531,16 +531,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppEventSink {
                         albumCache.readAlbums(address.display, address.baseUrl)
                     }
                 } else null
+                val fallback = cached?.let { groupsOf(it) }
                 _state.update {
                     it.copy(
                         albumsLoading = false,
+                        // 走到这里启动流程才算「有结论」：启动页可以撤了，该落哪屏落哪屏。
+                        // 之前是在请求刚发出时就清掉，于是自动登录还在跑的那一两秒里，
+                        // 屏幕上先闪一张登录表单（按钮写着「正在连接…」），看着像被退回登录页。
+                        starting = false,
                         error = describe(failure),
-                        owners = if (cached != null) groupsOf(cached) else it.owners,
-                        screen = if (cached != null || (it.screen is Screen.Wall && it.owners.isNotEmpty())) {
-                            // 有缓存兜底就留在原地（可能是设置页），别把人踢回登录页。
-                            it.screen
-                        } else {
-                            Screen.Login
+                        owners = fallback ?: it.owners,
+                        screen = when {
+                            // 有缓存就直接进相册墙：账号本身是好的，只是这一趟拉不到列表，
+                            // 没必要把人按在登录页上重新输密码。
+                            fallback != null -> if (goToWall) Screen.Wall else it.screen
+                            // 没缓存的场合，墙上有东西就留在原地（可能是设置页），别踢回登录页。
+                            it.screen is Screen.Wall && it.owners.isNotEmpty() -> it.screen
+                            else -> Screen.Login
                         },
                     )
                 }
@@ -1909,7 +1916,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppEventSink {
 
     private fun describe(failure: Throwable): String = when (failure) {
         is FnTwoFactorRequiredException -> "这个账号开了二次验证，请在飞牛 NAS 上给该账号关闭二次验证后再登录"
-        else -> failure.message ?: failure::class.java.simpleName
+        // message 为空串时不能照抄：登录页只判 error != null，空串会渲染成一条看不见的提示，
+        // 用户看到的就是「什么都没说、就是登不进去」。退回异常类名至少还留个线索。
+        else -> failure.message?.takeIf { it.isNotBlank() } ?: failure::class.java.simpleName
     }
 
     /**

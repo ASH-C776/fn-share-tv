@@ -1,5 +1,6 @@
 package com.kijeye.fnshare
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.kijeye.fnshare.presentation.event.AppEvent
 import com.kijeye.fnshare.presentation.event.AppEventSink
@@ -79,6 +81,16 @@ private const val IDLE_TICK_MS = 15_000L
 
 /** 错误提示自动消失的时间。够读完两行字，又不至于一直挂在画面上。 */
 private const val ERROR_TOAST_MS = 6_000L
+
+/**
+ * 「再按一次返回键退出」的窗口时间。
+ *
+ * 相册墙按一次返回只上一条提示，2 秒内再按一次才真退。电视遥控器握在手里很容易连发，
+ * 而这一屏退出去再进来要重新登录、重新拉相册——用一串误触换一次重登不划算，
+ * 所以退出的门槛从「一按就走」抬到「确认一次」。超时比 [ERROR_TOAST_MS] 短得多：
+ * 这只是问一句「真要退吗」，不需要给人留阅读时间。
+ */
+private const val EXIT_ARM_MS = 2_000L
 
 /**
  * 启动页的最短停留时间。
@@ -216,6 +228,15 @@ private fun App(model: AppViewModel) {
     // 每个相册一份滚动位置。换相册要回到顶部，退回网格却必须停在原处。
     val gridStates = remember { mutableMapOf<Long, LazyGridState>() }
 
+    // 相册墙的两段退出：true 表示「已经问过一次，等着看下一下返回键」。超时自己收回，
+    // 免得提示条一直挂在墙上。
+    var exitArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(exitArmed) {
+        if (!exitArmed) return@LaunchedEffect
+        delay(EXIT_ARM_MS)
+        exitArmed = false
+    }
+
     // 闲置保护：每隔 15 秒看一眼「多久没操作了」。幻灯片在放时 tickIdle 自己会忽略。
     LaunchedEffect(Unit) {
         while (true) {
@@ -293,6 +314,16 @@ private fun App(model: AppViewModel) {
                 )
 
                 is Screen.Wall -> {
+                    // 相册墙就是这一屏的「首页」：返回键一按就退会让遥控器连发直接把人踢出应用，
+                    // 再点开又得重新登录、重新等相册墙，看着就像「按返回被退回登录页」。
+                    // 所以这一屏改成两段退出：第一次只上提示，2 秒内再按一次才真退。
+                    BackHandler {
+                        if (exitArmed) {
+                            (context as? Activity)?.finish()
+                        } else {
+                            exitArmed = true
+                        }
+                    }
                     // 加载中不额外铺黑底：WallScreen 自己有「正在读取共享相册…」的空态。
                     // 铺一层纯黑再叠上去，只会让那句提示晚几百毫秒才出现。
                     WallScreen(
@@ -434,6 +465,11 @@ private fun App(model: AppViewModel) {
             onTimeout = { sink.onEvent(AppEvent.DismissError) },
         )
 
+        // 「再按一次返回键退出」：只在相册墙上、且真的按过一次返回之后出现。
+        // 和错误提示同一个位置，但走中性色——它不是错误，只是一句确认。
+        // 转去别的屏（点进相册、进设置）就立刻收掉，别让它跟着人走。
+        ExitHint(visible = exitArmed && state.screen is Screen.Wall)
+
         // 新版本弹窗只在相册墙显示：用户在相册里看图时不打断，回到墙再弹。
         if (state.updateDialog && state.screen is Screen.Wall && updateInfo != null) {
             UpdateDialog(
@@ -480,6 +516,40 @@ private fun SplashScreen() {
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+    }
+}
+
+/**
+ * 相册墙上的「再按一次返回键退出」提示。
+ *
+ * 位置、底色、圆角都和 [ErrorToast] 对齐——同一屏上两个提示条不该是两种长相；
+ * 差别只在字色：这是确认，不是报错，所以用 onBackground 而不是 error 红。
+ * 不抢焦点（和错误提示同一个理由）：站在墙上的时候焦点必须还在相册上。
+ */
+@Composable
+private fun ExitHint(visible: Boolean) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Row(
+                modifier = Modifier
+                    .padding(28.dp)
+                    .background(Color(0xE6202020), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                Text(
+                    text = stringResource(R.string.wall_exit_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

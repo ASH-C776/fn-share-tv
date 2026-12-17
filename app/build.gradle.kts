@@ -71,7 +71,7 @@ plugins {
 // 变了就重建缓存；刷新行给出连接/检查/更新/已是最新/失败反馈，终态几秒后自动收回。
 // 0.33.0：照片网格浮动焦点——纵向翻页时焦点钉在视口四成高处不动、照片从下往上涌，
 // 滚到列表两端滚不动时焦点才继续走；只换网格的 bring-into-view 规则，横向导航不受影响。
-val appVersionName = "0.33.0"
+val appVersionName = "0.33.1"
 val appVersionCode = appVersionName
     .split(".")
     .map { it.toInt() }
