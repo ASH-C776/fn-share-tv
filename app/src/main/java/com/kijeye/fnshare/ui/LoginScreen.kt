@@ -33,6 +33,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +67,13 @@ fun LoginScreen(
     var host by remember { mutableStateOf(state.lastHost) }
     var user by remember { mutableStateOf(state.lastUser) }
     var password by remember { mutableStateOf(state.lastPassword) }
+
+    // 上下键的落点：地址 → 账号 → 密码 → 连接。四格各自记一个 requester，按键直接换焦点，
+    // 不指望 Compose 的默认导航——输入框会把方向键当光标吞掉（见 Components.kt 的 Field）。
+    val hostFocus = remember { FocusRequester() }
+    val userFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
+    val connectFocus = remember { FocusRequester() }
 
     Box(
         modifier = Modifier
@@ -103,21 +115,30 @@ fun LoginScreen(
                 Field(
                     value = host,
                     onValueChange = { host = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(hostFocus),
                     placeholder = stringResource(R.string.login_host_hint),
+                    focusDown = userFocus,
+                    onSubmit = { runCatching { userFocus.requestFocus() } },
                 )
                 Field(
                     value = user,
                     onValueChange = { user = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(userFocus),
                     placeholder = stringResource(R.string.login_user),
+                    focusUp = hostFocus,
+                    focusDown = passwordFocus,
+                    onSubmit = { runCatching { passwordFocus.requestFocus() } },
                 )
                 Field(
                     value = password,
                     onValueChange = { password = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus),
                     placeholder = stringResource(R.string.login_password),
                     password = true,
+                    focusUp = userFocus,
+                    // 密码输完按软键盘的动作键，直接落到「连接」上：再按一次 OK 就登。
+                    focusDown = connectFocus,
+                    onSubmit = { runCatching { connectFocus.requestFocus() } },
                 )
 
                 if (state.error != null) {
@@ -141,6 +162,9 @@ fun LoginScreen(
                             stringResource(R.string.login_connect)
                         },
                         enabled = !state.albumsLoading,
+                        // 从密码框往下就停在这颗按钮上；按钮再按上键回密码框。
+                        modifier = Modifier.focusRequester(connectFocus),
+                        focusAbove = passwordFocus,
                         onClick = { onSignIn(host, user, password) },
                     )
                 }
@@ -175,6 +199,8 @@ private fun AccessCodeDialog(
     var code by remember { mutableStateOf("") }
     // 一开窗就把焦点放进输入框：遥控器上按一下就能输，不用先导航到框里。
     val codeFocus = remember { FocusRequester() }
+    // 框里按上下键要能走到下面两颗按钮上，否则码输完就被关在一个格里出不去。
+    val cancelFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         runCatching { codeFocus.requestFocus() }
     }
@@ -208,6 +234,7 @@ private fun AccessCodeDialog(
                     placeholder = stringResource(R.string.login_code_hint),
                     keyboardType = KeyboardType.Number,
                     password = true,
+                    focusDown = cancelFocus,
                 )
                 if (error != null) {
                     Text(
@@ -223,7 +250,7 @@ private fun AccessCodeDialog(
                     DialogButton(
                         text = stringResource(R.string.wall_cancel),
                         onClick = onDismiss,
-                        modifier = Modifier.padding(end = 16.dp),
+                        modifier = Modifier.padding(end = 16.dp).focusRequester(cancelFocus),
                     )
                     DialogButton(
                         text = stringResource(R.string.login_code_confirm),
@@ -247,6 +274,8 @@ private fun ConnectButton(
     text: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusAbove: FocusRequester? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -256,7 +285,7 @@ private fun ConnectButton(
     val colors = MaterialTheme.colorScheme
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .scale(scale)
             .width(176.dp)
             .height(60.dp)
@@ -273,6 +302,19 @@ private fun ConnectButton(
                 colors.onBackground,
                 RoundedCornerShape(12.dp),
             )
+            // 上键回密码框：按钮下面是空的，默认导航会把焦点带走或干脆不动。
+            .onPreviewKeyEvent { event ->
+                if (
+                    event.type == KeyEventType.KeyDown &&
+                    event.key == Key.DirectionUp &&
+                    focusAbove != null
+                ) {
+                    runCatching { focusAbove.requestFocus() }
+                    true
+                } else {
+                    false
+                }
+            }
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,

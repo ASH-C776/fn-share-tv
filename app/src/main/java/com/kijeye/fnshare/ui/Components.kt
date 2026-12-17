@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,8 +25,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -59,6 +67,15 @@ fun focusRing(focused: Boolean): Pair<Float, androidx.compose.ui.graphics.Color>
  * 就慢，框里再常驻一行标签（或者框外再挂一行标题）只会让人分不清「这是提示还是内容」。
  *
  * 高度和圆角是固定值，不自适应：四个框必须长得一模一样，错开 2dp 在 3 米外就是歪的。
+ *
+ * ⚠️ 上下键必须自己接管（[focusUp] / [focusDown]）：BasicTextField 拿到焦点后会把方向键
+ * 当文本光标移动**吞掉**，Compose 的默认焦点导航根本走不到下一个框。遥控器从 Android 软键盘
+ * 按返回收起后连按下键，焦点只在原地打转——这一屏的地址/账号/密码就再也切不过去。
+ * 用 `onPreviewKeyEvent` 在字段自己这一层先截住（预览阶段比文本框内部的按键处理更早），
+ * 把上下键换成「换一个框」，其余键照常交给文本框。
+ *
+ * [onSubmit] 对应屏幕软键盘上的「下一项 / 完成」（[ImeAction.Next]）：电视软键盘只有方向键和
+ * 一个动作键，输完一格按动作键直接跳下一格，比按两次返回再按下键快一倍。
  */
 @Composable
 fun Field(
@@ -70,9 +87,20 @@ fun Field(
     password: Boolean = false,
     height: Dp = 64.dp,
     radius: Dp = 12.dp,
+    focusUp: FocusRequester? = null,
+    focusDown: FocusRequester? = null,
+    onSubmit: (() -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val (scale, ring) = focusRing(focused)
+    // imeAction 只影响软键盘那一颗动作键的字形（下一项 / 完成），不影响文本本身。
+    val imeAction = if (onSubmit != null) ImeAction.Next else ImeAction.Done
+    val keyboardActions = remember(onSubmit) {
+        KeyboardActions(
+            onNext = { onSubmit?.invoke() },
+            onDone = { onSubmit?.invoke() },
+        )
+    }
 
     BasicTextField(
         value = value,
@@ -83,9 +111,24 @@ fun Field(
         ),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
+        keyboardActions = keyboardActions,
         interactionSource = remember { MutableInteractionSource() },
-        modifier = modifier.scale(scale).onFocusChanged { focused = it.isFocused },
+        modifier = modifier
+            .scale(scale)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val target = when (event.key) {
+                    Key.DirectionUp -> focusUp
+                    Key.DirectionDown -> focusDown
+                    // 左右键留给文本光标：遥控器输 IP 时还得能回头改错字。
+                    else -> null
+                } ?: return@onPreviewKeyEvent false
+                runCatching { target.requestFocus() }
+                // 消费掉，否则文本框还会把这次方向键当光标移动再处理一遍。
+                true
+            },
         decorationBox = { inner ->
             Box(
                 modifier = Modifier
