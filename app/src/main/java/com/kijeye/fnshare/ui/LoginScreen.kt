@@ -44,9 +44,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.kijeye.fnshare.R
+import kotlinx.coroutines.delay
 
 /** 表单里的统一间距：标题、输入框和「连接」之间只有这一个距离值。 */
 private val FormGap = 32.dp
+
+/** 首帧组合时焦点目标还没挂上去，requestFocus 会抛「FocusRequester is not initialized」。 */
+private const val FOCUS_SETTLE_MS = 80L
 
 /**
  * 只在这台电视第一次开机时出现。
@@ -74,6 +78,14 @@ fun LoginScreen(
     val userFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val connectFocus = remember { FocusRequester() }
+
+    // 进这一屏就把焦点落在地址框：电视上没有「点一下」，首帧不给落点的话，
+    // 遥控器第一下按下去只会把焦点随手丢到某个格子，人不知道从哪开始输。
+    // 等一帧多再要（和设置页/网格页同一个套路），否则 requester 还没挂上去会抛异常。
+    LaunchedEffect(Unit) {
+        delay(FOCUS_SETTLE_MS)
+        runCatching { hostFocus.requestFocus() }
+    }
 
     Box(
         modifier = Modifier
