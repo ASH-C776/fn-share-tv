@@ -7,11 +7,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -26,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kijeye.fnshare.engine.api.ImageRequestFactory
+import kotlinx.coroutines.delay
 
 /**
  * 卡片获得焦点时外框整体放大的倍数。只动绘制矩阵，布局尺寸一点没变。
@@ -240,15 +245,62 @@ internal fun CardImage(
     onError: () -> Unit = {},
     onSuccess: () -> Unit = {},
 ) {
+    // 0.34.0：占位底色只在「还没加载出来」时画。
+    //
+    // 原先是无条件画在 AsyncImage 下面：图已经铺满整格之后，这层底色仍旧在每一帧被
+    // 重新填一遍——一屏 24 格就是 24 个 276×276 的不透明矩形白画，过度绘制直接多一层。
+    // 图的淡入是 200ms，所以成功回调后再留 220ms 才撤占位，避免淡入中途闪一下底。
+    var showPlaceholder by remember(url) { mutableStateOf(true) }
+    var settled by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(settled) {
+        if (!settled) return@LaunchedEffect
+        delay(PLACEHOLDER_LINGER_MS)
+        showPlaceholder = false
+    }
     Box(Modifier.fillMaxSize()) {
-        CardPlaceholder()
+        if (showPlaceholder) CardPlaceholder()
         AsyncImage(
             model = rememberCardImageRequest(url, factory),
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             onError = { onError() },
-            onSuccess = { onSuccess() },
+            onSuccess = {
+                settled = true
+                onSuccess()
+            },
             modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+/** 图淡入 200ms，占位底色多留 20ms 再撤。 */
+private const val PLACEHOLDER_LINGER_MS = 220L
+
+/**
+ * 缩略图预热层（0.34.0）。
+ *
+ * 复盘里的「纹理预热」在本项目的落地：把焦点下方一两行的缩略图先按同一份
+ * [rememberCardImageRequest]（384px、与网格共享内存缓存 key）画一次 1dp，
+ * Coil 于是提前完成「磁盘/网络 → 解码 → 上传纹理」，这些格子真正滚进视口时
+ * 直接命中内存缓存，不再在滑动中做解码上传这件重活。
+ *
+ * 由调用方放在页面底色之下、尺寸 1dp，肉眼不可见；只在滚动停稳后才会被填内容。
+ */
+@Composable
+internal fun CardPrewarm(
+    urls: List<String>,
+    factory: ImageRequestFactory,
+    modifier: Modifier = Modifier,
+) {
+    if (urls.isEmpty()) return
+    Box(modifier.size(1.dp)) {
+        urls.forEach { url ->
+            AsyncImage(
+                model = rememberCardImageRequest(url, factory),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(1.dp),
+            )
+        }
     }
 }

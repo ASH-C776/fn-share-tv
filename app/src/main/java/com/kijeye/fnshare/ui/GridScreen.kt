@@ -53,6 +53,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kijeye.fnshare.R
@@ -67,6 +68,17 @@ private const val LOAD_AHEAD_ROWS = 12
 
 /** 落焦点前等一下：目标格要先进入组合，FocusRequester 才认得它。80ms 足够一帧多。 */
 private const val FOCUS_SETTLE_MS = 80L
+
+/**
+ * 滚动「停稳」的判定窗口（0.34.0）。
+ *
+ * 补数据、挪预热层都等这么久没有滚动、没有新可见项之后再做：这是本轮的核心原则——
+ * 重活一律安排在画面静止时，放进滚动里就是掉帧。
+ */
+private const val SCROLL_SETTLE_MS = 60L
+
+/** 停稳后预热焦点下方几张缩略图（两行）。够一次跨行滑动用，再多只是白占内存。 */
+private const val PREWARM_PHOTOS = 12
 
 /**
  * 一个相册的照片网格。
@@ -147,16 +159,48 @@ fun GridScreen(
         snapshotFlow { gridState.isScrollInProgress }.collect { scrolling = it }
     }
 
+    // 预热哪几张：焦点下方两行的缩略图。只在**停稳之后**才填——滚动中填，等于把
+    // 解码上传塞进正在滚的那几帧里，和「停稳后再干活」正好相反。
+    var prewarmUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(scrolling, focusedIndex, rows) {
+        if (scrolling) return@LaunchedEffect
+        delay(SCROLL_SETTLE_MS + 40)
+        if (scrolling) return@LaunchedEffect
+        val from = rows.indexOfFirst { it is GridRowPic && it.photoIndex == focusedIndex }
+        if (from < 0) return@LaunchedEffect
+        prewarmUrls = rows.asSequence()
+            .drop(from + 1)
+            .filterIsInstance<GridRowPic>()
+            .take(PREWARM_PHOTOS)
+            .mapNotNull { it.photo.thumbUrl }
+            .toList()
+    }
+
     // 剩不到两行就去取下一页，翻到底时不用等。
     //
     // 这里必须用 snapshotFlow 而不是 derivedStateOf：`remember { derivedStateOf { … size … } }`
     // 会把第一次组合时的 state 闭包整个记住，之后 photos.size 永远是 0，条件恒成立，
     // 于是一路把整个相册拉完。
+    //
+    // 0.34.0：**滚动中一律不补数据**。复盘里那条 450~567ms 的整屏空档就是这么来的——
+    // 焦点一进到倒数的行就发请求，新的一批回来时正撞在滚动动画上，同时追加 60 张并
+    // 触发它们的解码上传。现在改成「停稳 SCROLL_SETTLE_MS 之后再判断、再发」，
+    // 补数据只发生在画面静止时。
     LaunchedEffect(Unit) {
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-            .collect { last ->
-                if (last >= 0 && last >= rowCount - LOAD_AHEAD_ROWS) onLoadMore()
+        snapshotFlow {
+            // 滚动中给 null（不参与判断）；停稳后给最后可见的条目下标。
+            if (gridState.isScrollInProgress) {
+                null
+            } else {
+                gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             }
+        }.collect { last ->
+            if (last == null) return@collect
+            delay(SCROLL_SETTLE_MS)
+            // 这 60ms 里人又开始滚了：这一轮作废，等下一次停稳。
+            if (gridState.isScrollInProgress) return@collect
+            if (last >= 0 && last >= rowCount - LOAD_AHEAD_ROWS) onLoadMore()
+        }
     }
 
     // 焦点直接落到某一张缩略图上。只给容器加焦点是不行的——容器拿到焦点时画面上
@@ -260,11 +304,16 @@ fun GridScreen(
         return (0 until rowStart).none { rows[it] is GridRowPic }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
+    Box(Modifier.fillMaxSize()) {
+        // 预热层压在最底下（1dp），被下面这层页面底色整块盖住：只为了把图先解出来、
+        // 纹理先传上去，不该在任何时候露脸。
+        CardPrewarm(prewarmUrls, requestFactory)
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
         // 设置里关掉就不组合 FocusBackdrop，省下整屏模糊的开销。
         if (state.backdropGrid) {
             FocusBackdrop(focusUrl, Modifier.fillMaxSize(), requestFactory)
@@ -350,24 +399,41 @@ fun GridScreen(
             ) { row ->
                 when (row) {
                     is GridRowDay -> DayHeaderCell(row.label)
-                    is GridRowPic -> PhotoCell(
-                        photo = row.photo,
-                        requestFactory = requestFactory,
-                        onOpen = { onOpenPhoto(row.photoIndex) },
-                        onFocused = {
-                            focusedIndex = row.photoIndex
-                            focusedAtRowEnd = row.isRowEnd
-                            focusUrl = row.photo.thumbUrl
-                        },
-                        innerZoom = state.focusZoom,
-                        ringColor = ringColor,
-                        scrolling = scrolling,
-                        modifier = if (row.photoIndex == focusedIndex) {
-                            Modifier.focusRequester(cellFocus)
-                        } else {
-                            Modifier
-                        },
-                    )
+                    is GridRowPic -> {
+                        // 0.34.0：滚动进行中，非焦点格的语义整棵摘掉（clearAndSetSemantics），
+                        // 滚动一停立刻还原。
+                        //
+                        // 这台创维开着无障碍守护服务（app.orchard.tv.guard），开着它时每一帧都要
+                        // 做一次语义事件分发；对照实测：关掉它，同样 8 次下键，帧间隔中位
+                        // 26ms → 17ms、渲染帧数 141 → 201。整屏二十几张卡片的语义节点每帧都要
+                        // 重新比对，这是最大的一笔固定开销。滚动中把非焦点格的节点摘掉，
+                        // 焦点格保留（读屏读得到当前项），停稳后全量恢复。
+                        val hideSemantics = scrolling && row.photoIndex != focusedIndex
+                        Box(
+                            Modifier.then(
+                                if (hideSemantics) Modifier.clearAndSetSemantics {} else Modifier,
+                            ),
+                        ) {
+                            PhotoCell(
+                                photo = row.photo,
+                                requestFactory = requestFactory,
+                                onOpen = { onOpenPhoto(row.photoIndex) },
+                                onFocused = {
+                                    focusedIndex = row.photoIndex
+                                    focusedAtRowEnd = row.isRowEnd
+                                    focusUrl = row.photo.thumbUrl
+                                },
+                                innerZoom = state.focusZoom,
+                                ringColor = ringColor,
+                                scrolling = scrolling,
+                                modifier = if (row.photoIndex == focusedIndex) {
+                                    Modifier.focusRequester(cellFocus)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+                    }
                 }
             }
             if (state.photosLoading && state.photos.isNotEmpty()) {
@@ -423,6 +489,7 @@ fun GridScreen(
             onJump = ::jumpToBucket,
             onClose = ::closeTimeline,
         )
+        }
     }
 }
 
